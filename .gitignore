@@ -15,6 +15,7 @@
 !docker-compose.yml
 !manage.sh
 !config/
+!database/
 !.gitignore
 
 # Allow example env file, but ignore actual env file
