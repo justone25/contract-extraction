@@ -1,0 +1,14 @@
+# Field Extractor Service Dependencies (Simplified)
+# 核心依赖
+httpx==0.25.2
+pydantic==2.5.0
+
+# 数据库
+sqlalchemy==2.0.23
+psycopg2-binary==2.9.9
+
+# 暂时注释掉 pymilvus，因为编译问题
+# pymilvus==2.3.3
+
+# 如果需要 Milvus，可以尝试预编译版本：
+# pip install pymilvus --no-build-isolation

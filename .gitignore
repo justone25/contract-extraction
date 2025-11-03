@@ -1,0 +1,94 @@
+# ============================================================================
+# Git Ignore Configuration
+# ============================================================================
+# 只提交以下内容：
+# - services/
+# - docker-compose.yml
+# - manage.sh
+# - config/development.example.env
+# ============================================================================
+
+# Ignore everything in root directory
+/*
+# But allow specific files/directories
+!services/
+!docker-compose.yml
+!manage.sh
+!config/
+!.gitignore
+
+# Allow example env file, but ignore actual env file
+!config/development.example.env
+config/development.env
+
+# ============================================================================
+# Ignore patterns within services/ directory
+# ============================================================================
+
+# Python
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+**/*.so
+**/.Python
+**/build/
+**/develop-eggs/
+**/dist/
+**/downloads/
+**/eggs/
+**/.eggs/
+**/lib/
+**/lib64/
+**/parts/
+**/sdist/
+**/var/
+**/wheels/
+**/*.egg-info/
+**/.installed.cfg
+**/*.egg
+**/MANIFEST
+**/*.log
+**/.pytest_cache/
+**/.coverage
+**/htmlcov/
+**/.tox/
+**/.venv
+**/venv/
+**/ENV/
+**/env/
+
+# Java
+**/target/
+**/*.class
+**/*.jar
+**/*.war
+**/*.ear
+**/*.iml
+**/.idea/
+**/.mvn/
+**/mvnw
+**/mvnw.cmd
+
+# IDE
+**/.vscode/
+**/.DS_Store
+**/*.swp
+**/*.swo
+**/*~
+
+# Data
+**/data/
+**/uploads/
+**/reports/
+**/logs/
+
+# Docker
+**/docker-compose.override.yml
+
+# Temporary files
+**/*.tmp
+**/*.bak
+**/*.backup
+
+# Node modules
+**/node_modules/

@@ -1,0 +1,12 @@
+crewai==0.75.0
+crewai-tools==0.17.0
+langchain-openai==0.2.10
+python-dotenv==1.0.1
+pathspec==0.12.1
+black==24.10.0
+isort==5.13.2
+flake8==7.1.1
+mypy==1.13.0
+memory-profiler==0.61.0
+py-spy==0.3.14
+line-profiler==4.1.3

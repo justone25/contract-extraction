@@ -1,0 +1,25 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/contract_db
+    username: contract_user
+    password: contract_pass
+  
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: ""
+  
+  jpa:
+    show-sql: true
+    hibernate:
+      ddl-auto: update
+
+logging:
+  level:
+    root: INFO
+    com.contract.ruleengine: DEBUG
+    org.springframework.web: DEBUG
+
+server:
+  port: 8082

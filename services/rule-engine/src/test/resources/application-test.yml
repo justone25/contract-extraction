@@ -1,0 +1,39 @@
+spring:
+  # 测试环境使用 H2 内存数据库
+  datasource:
+    url: jdbc:h2:mem:testdb
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: 
+  
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+  
+  # 禁用 SQL 脚本初始化（H2 不支持 JSONB）
+  sql:
+    init:
+      mode: never
+  
+  # 禁用 Redis（测试环境）
+  data:
+    redis:
+      host: localhost
+      port: 6379
+  
+  # 禁用缓存
+  cache:
+    type: none
+
+# 禁用数据库自动初始化
+app:
+  database:
+    auto-init: false
+
+logging:
+  level:
+    root: WARN
+    com.contract.ruleengine: INFO
+    org.springframework: WARN
+    org.hibernate: WARN

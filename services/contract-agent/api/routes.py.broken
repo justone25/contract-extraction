@@ -1,0 +1,778 @@
+"""
+API 路由定义
+"""
+import logging
+import uuid
+import asyncio
+import base64
+import re
+import time
+import json
+from typing import AsyncGenerator, Optional, Any, Dict, List
+from io import BytesIO
+from fastapi import APIRouter, HTTPException
+from sse_starlette.sse import EventSourceResponse
+# 使用高性能 HTTP 客户端
+from utils.http_client import http_handler
+# 性能监控
+from utils.performance_monitor import (
+    record_request_start, record_request_end, record_metric,
+    get_performance_report
+)
+# 流式 Agent 处理
+from utils.streaming_agent import process_agent_with_streaming, StreamEventType
+from utils.sse_streaming import get_sse_optimizer
+from api.models import ChatRequest, ChatResponse, SSEMessage, FileInfo
+from agent import get_agent
+from mcp.registry import get_registry
+from crewai import Task, Crew
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def sanitize_data_for_json(data: Any) -> Any:
+    """将任意对象转换为可 JSON 序列化的数据结构。"""
+    if isinstance(data, dict):
+        return {str(key): sanitize_data_for_json(value) for key, value in data.items()}
+    if isinstance(data, list):
+        return [sanitize_data_for_json(item) for item in data]
+    if isinstance(data, tuple):
+        return [sanitize_data_for_json(item) for item in data]
+    if isinstance(data, (str, int, float, bool)) or data is None:
+        return data
+    try:
+        json.dumps(data)
+        return data
+    except (TypeError, ValueError):
+        return str(data)
+
+
+def extract_thinking_steps_from_text(text: str) -> List[str]:
+    """从 Agent 的原始输出中提取思考步骤。"""
+    if not text:
+        return []
+    
+    steps: List[str] = []
+    current_step: List[str] = []
+    
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        
+        if stripped.startswith("Thought:"):
+            if current_step:
+                steps.append("\n".join(current_step).strip())
+                current_step.clear()
+            current_step.append(stripped[len("Thought:"):].strip())
+        elif stripped.startswith(("Action:", "Observation:", "Final Answer:", "Answer:")):
+            if current_step:
+                steps.append("\n".join(current_step).strip())
+                current_step.clear()
+        else:
+            if current_step:
+                current_step.append(stripped)
+    
+    if current_step:
+        steps.append("\n".join(current_step).strip())
+    
+    return [step for step in steps if step]
+
+
+def normalize_file_info(file_item) -> FileInfo:
+    """
+    将文件信息标准化为 FileInfo 对象
+    
+    参数:
+        file_item: 可能是 FileInfo 对象或字典
+        
+    返回:
+        FileInfo 对象
+    """
+    if isinstance(file_item, FileInfo):
+        return file_item
+    elif isinstance(file_item, dict):
+        return FileInfo(**file_item)
+    else:
+        raise ValueError(f"不支持的文件信息类型: {type(file_item)}")
+
+router = APIRouter(prefix="/api", tags=["chat"])
+
+# 使用高性能会话管理器
+from utils.session_manager import session_manager
+
+# 正在执行的任务（防止重复执行）
+executing_tasks: dict[str, bool] = {}
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest):
+    """
+    发送聊天消息
+
+    Returns:
+        ChatResponse with SSE URL
+    """
+    # 记录请求开始
+    request_id = record_request_start("chat", "POST", "/chat")
+
+    try:
+        # 生成会话 ID 和消息 ID
+        conversation_id = request.conversation_id or str(uuid.uuid4())
+        message_id = str(uuid.uuid4())
+        
+        # 创建或获取会话
+        session_data = await session_manager.get_session(conversation_id)
+        if session_data is None:
+            await session_manager.create_session(conversation_id)
+        
+        # 添加用户消息
+        user_message = {
+            "id": message_id,
+            "role": "user",
+            "content": request.message,
+            "files": request.files,
+            "timestamp": time.time()
+        }
+        await session_manager.add_message(conversation_id, user_message)
+        
+        # 生成 SSE URL
+        sse_url = f"/api/chat/stream?conversation_id={conversation_id}&message_id={message_id}"
+        
+        # 记录请求成功
+        record_request_end(request_id, 200)
+
+        # 记录自定义指标
+        record_metric("chat_requests", 1, "count", {"status": "success"})
+
+        return ChatResponse(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            sse_url=sse_url
+        )
+
+    except Exception as e:
+        logger.error(f"Error in chat endpoint: {e}", exc_info=True)
+
+        # 记录请求失败
+        record_request_end(request_id, 500, str(e))
+
+        # 记录错误指标
+        record_metric("chat_requests", 1, "count", {"status": "error"})
+
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/performance/metrics")
+async def get_performance_metrics():
+    """
+    获取性能指标
+
+    Returns:
+        性能指标数据
+    """
+    try:
+        # 记录请求开始
+        request_id = record_request_start("metrics", "GET", "/performance/metrics")
+
+        # 获取性能报告
+        report = await get_performance_report()
+
+        # 记录请求成功
+        record_request_end(request_id, 200)
+
+        return {
+            "status": "success",
+            "data": report,
+            "timestamp": time.time()
+        }
+
+    except Exception as e:
+        logger.error(f"Error getting performance metrics: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/chat/stream")
+async def chat_stream(conversation_id: str, message_id: str):
+    """
+    SSE 流式响应
+    
+    Args:
+        conversation_id: 会话 ID
+        message_id: 消息 ID
+    """
+    async def event_generator() -> AsyncGenerator[str, None]:
+        """生成 SSE 事件"""
+        try:
+            # 检查是否已经在执行这个任务
+            if message_id in executing_tasks and executing_tasks[message_id]:
+                logger.warning(f"Task {message_id} is already executing, skipping duplicate request")
+                yield f"data: {SSEMessage(type='error', error='Task is already executing', message_id=message_id).model_dump_json()}\\n\\n"
+                return
+            
+            # 标记任务为执行中
+            executing_tasks[message_id] = True
+            
+            try:
+                # 获取用户消息
+                user_message = None
+                session_data = await session_manager.get_session(conversation_id)
+                if session_data:
+                    for msg in session_data["messages"]:
+                        if msg["id"] == message_id:
+                            user_message = msg
+                            break
+                
+                if not user_message:
+                    yield f"data: {SSEMessage(type='error', error='Message not found', message_id=message_id).model_dump_json()}\\n\\n"
+                    return
+                
+                # 处理文件上传（如果有文件）和业务编号智能匹配
+                uploaded_documents = []
+                business_id = None
+                
+                # 先尝试从消息中提取业务编号
+                message_text = user_message["content"] or ""
+                patterns = [
+                    r'业务编号[：:]\s*([A-Z0-9_]+)',
+                    r'business_id[：:]\s*([A-Z0-9_]+)',
+                    r'业务编号[：:]\s*([^\s]+)',
+                    r'(BIZ\d+|TEST_DOC_\d+)',  # 匹配常见的业务编号格式
+                ]
+                
+                for pattern in patterns:
+                    match = re.search(pattern, message_text, re.IGNORECASE)
+                    if match:
+                        business_id = match.group(1).strip()
+                        break
+                
+                # 如果没有找到业务编号，获取可用的业务编号列表
+                if not business_id:
+                    try:
+                        response = await http_handler.get(f"{settings.MOCK_DATA_SOURCES_URL}/api/credit-system/list_business_ids")
+                        if response.status_code == 200:
+                            result = response.json()
+                            available_ids = result.get("data", {}).get("business_ids", [])
+                            if available_ids:
+                                # 使用第一个可用的业务编号
+                                business_id = available_ids[0]
+                                logger.info(f"未找到业务编号，自动使用第一个可用编号: {business_id}")
+                                available_ids_str = ", ".join(available_ids)
+                                content = f'📎 未找到业务编号，已自动使用可用的业务编号: {business_id}。\n可用的业务编号包括: {available_ids_str}\n如需使用其他业务编号，请在消息中指定。\n\n'
+                                yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                            else:
+                                # 如果没有可用的业务编号，生成一个临时编号
+                                business_id = f"CHAT_{uuid.uuid4().hex[:8].upper()}"
+                                logger.warning(f"没有可用的业务编号，生成临时编号: {business_id}")
+                                content = f'⚠️ 未找到业务编号，且没有可用的预置业务编号。已生成临时编号: {business_id}。\n注意：规则比对可能需要外部系统数据，建议使用预置的业务编号（如 BIZ2024001、TEST_DOC_001）。\n\n'
+                                yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                    except Exception as e:
+                        logger.error(f"获取可用业务编号列表失败: {e}")
+                        business_id = f"CHAT_{uuid.uuid4().hex[:8].upper()}"
+                        content = f'⚠️ 无法获取可用业务编号列表，已生成临时编号: {business_id}。\n\n'
+                        yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                else:
+                    # 验证业务编号是否存在
+                    try:
+                        response = await http_handler.get(
+                            f"{settings.MOCK_DATA_SOURCES_URL}/api/credit-system/check_business_id",
+                            params={"business_id": business_id}
+                        )
+                        if response.status_code == 200:
+                                result = response.json()
+                                exists = result.get("data", {}).get("exists", False)
+                                if not exists:
+                                    available_ids = result.get("data", {}).get("available_business_ids", [])
+                                    if available_ids:
+                                        # 使用第一个可用的业务编号
+                                        fallback_id = available_ids[0]
+                                        logger.warning(f"业务编号 {business_id} 不存在，降级使用: {fallback_id}")
+                                        available_ids_str = ", ".join(available_ids)
+                                        content = f'⚠️ 业务编号 {business_id} 不存在，已自动使用可用的业务编号: {fallback_id}。\n可用的业务编号包括: {available_ids_str}\n\n'
+                                        yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                                        business_id = fallback_id
+                                    else:
+                                        logger.warning(f"业务编号 {business_id} 不存在，且没有可用的业务编号")
+                                        content = f'⚠️ 业务编号 {business_id} 不存在，且没有可用的预置业务编号。规则比对可能无法获取外部系统数据。\n\n'
+                                        yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                    except Exception as e:
+                        logger.error(f"验证业务编号失败: {e}")
+                        # 继续使用用户提供的业务编号，但记录警告
+                        logger.warning(f"无法验证业务编号 {business_id}，继续使用")
+                
+                # 如果有文件，确保 business_id 已设置
+                if user_message.get("files") and not business_id:
+                    # 如果还没有设置 business_id，先获取可用的业务编号列表
+                    try:
+                        response = await http_handler.get(
+                            f"{settings.MOCK_DATA_SOURCES_URL}/api/credit-system/list_business_ids"
+                        )
+                        if response.status_code == 200:
+                            result = response.json()
+                            available_ids = result.get("data", {}).get("business_ids", [])
+                            if available_ids:
+                                business_id = available_ids[0]
+                                logger.info(f"文件上传前自动设置业务编号: {business_id}")
+                                available_ids_str = ", ".join(available_ids)
+                                content = f'📎 已自动使用业务编号: {business_id}。\n可用的业务编号包括: {available_ids_str}\n如需使用其他业务编号，请在消息中指定。\n\n'
+                                yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                            else:
+                                business_id = f"CHAT_{uuid.uuid4().hex[:8].upper()}"
+                                logger.warning(f"文件上传前生成临时业务编号: {business_id}")
+                                content = f'⚠️ 已生成临时业务编号: {business_id}。\n注意：规则比对可能需要外部系统数据，建议使用预置的业务编号（如 BIZ2024001、TEST_DOC_001）。\n\n'
+                                yield f"data: {SSEMessage(type='text', content=content, message_id=message_id).model_dump_json()}\\n\\n"
+                        else:
+                            business_id = f"CHAT_{uuid.uuid4().hex[:8].upper()}"
+                            logger.warning(f"获取业务编号列表失败，生成临时编号: {business_id}")
+                    except Exception as e:
+                        logger.error(f"获取可用业务编号列表失败: {e}")
+                        business_id = f"CHAT_{uuid.uuid4().hex[:8].upper()}"
+                        logger.warning(f"异常情况下生成临时业务编号: {business_id}")
+                
+                # 如果有文件，上传文件
+                if user_message.get("files"):
+                    # 确保 business_id 已设置
+                    if not business_id:
+                        logger.error("业务编号未设置，无法上传文件")
+                        yield f"data: {SSEMessage(type='error', error='业务编号未设置，无法上传文件', message_id=message_id).model_dump_json()}\\n\\n"
+                    else:
+                        # 上传每个文件
+                        for file_item in user_message["files"]:
+                            # 标准化文件信息为 FileInfo 对象
+                            file_info = normalize_file_info(file_item)
+                            try:
+                                # 发送上传开始事件
+                                upload_content = f'📤 正在上传文件: {file_info.name}...\n\n'
+                                yield f"data: {SSEMessage(type='text', content=upload_content, message_id=message_id).model_dump_json()}\\n\\n"
+                                
+                                # 解码 Base64 文件内容
+                                file_content = base64.b64decode(file_info.content)
+                                
+                                # 调用文档摄取服务上传文件
+                                upload_url = f"{settings.DOCUMENT_INGESTOR_REST_URL}/api/v1/upload"
+                                
+                                # 准备文件数据
+                                files_data = {
+                                    "file": (file_info.name, BytesIO(file_content), file_info.type or "application/octet-stream")
+                                }
+                                
+                                form_data = {
+                                    "business_id": business_id,
+                                    "upload_user": "chat_user"
+                                }
+                                
+                                logger.debug(f"上传文件: {file_info.name}, business_id: {business_id}")
+                                
+                                # 发送上传请求
+                                response = await http_handler.post_form(
+                                    upload_url,
+                                    files=files_data,
+                                    data=form_data
+                                )
+                                
+                                if response.status_code == 200:
+                                    upload_result = response.json()
+                                    document_id = upload_result.get("document_id")
+                                    uploaded_documents.append({
+                                        "document_id": document_id,
+                                        "business_id": upload_result.get("business_id"),
+                                        "filename": file_info.name,
+                                        "status": upload_result.get("status")
+                                    })
+                                    logger.info(f"文件上传成功: {file_info.name} -> {document_id}")
+                                    # 发送上传成功事件
+                                    success_content = f'✅ 文件上传成功！\n- 文档ID: {document_id}\n- 业务编号: {business_id}\n- 文件名: {file_info.name}\n\n开始处理文档...\n\n'
+                                    yield f"data: {SSEMessage(type='text', content=success_content, message_id=message_id).model_dump_json()}\\n\\n"
+                                else:
+                                    error_msg = f"文件上传失败 ({response.status_code}): {response.text}"
+                                    logger.error(error_msg)
+                                    error_content = f'文件 {file_info.name} 上传失败: {error_msg}'
+                                    yield f"data: {SSEMessage(type='error', error=error_content, message_id=message_id).model_dump_json()}\\n\\n"
+                                    
+                            except Exception as e:
+                                error_msg = f"上传文件 {file_info.name} 时出错: {str(e)}"
+                                logger.error(error_msg, exc_info=True)
+                                yield f"data: {SSEMessage(type='error', error=error_msg, message_id=message_id).model_dump_json()}\\n\\n"
+                
+                # 更新用户消息，添加上传的文档信息和业务编号
+                if uploaded_documents:
+                    if "uploaded_documents" not in user_message:
+                        user_message["uploaded_documents"] = []
+                    user_message["uploaded_documents"].extend(uploaded_documents)
+                
+                # 保存业务编号到用户消息中
+                if business_id:
+                    user_message["business_id"] = business_id
+                
+                # 获取 SSE 流式优化器
+                sse_optimizer = get_sse_optimizer()
+
+                # 获取 Agent
+                agent = await get_agent()
+
+                # 构建用户输入
+                user_input = user_message["content"] or ""
+
+                # 如果有业务编号，添加到用户输入中
+                if business_id:
+                    user_input += f"\n\n[业务编号: {business_id}]"
+
+                # 如果有上传的文档，添加到用户输入中
+                if uploaded_documents:
+                    user_input += "\n\n[已上传并处理的文档]"
+                    for doc in uploaded_documents:
+                        user_input += f"\n- 文档ID: {doc['document_id']}, 文件名: {doc['filename']}, 业务编号: {doc['business_id']}"
+
+                # 如果有文件但上传失败，也添加提示
+                if user_message.get("files") and not uploaded_documents:
+                    user_input += "\n\n[注意：文件上传失败，请检查文件格式或联系管理员]"
+
+                # 开始流式输出
+                # 1. 流式输出思考过程
+                async for sse_data in sse_optimizer.stream_agent_thinking(message_id):
+                    yield sse_data
+
+                # 2. 创建模拟工具调用（用于演示）
+                tool_calls = await sse_optimizer.create_mock_tool_calls(
+                    user_input, business_id, uploaded_documents
+                )
+
+                # 3. 流式输出工具调用
+                if tool_calls:
+                    async for sse_data in sse_optimizer.stream_tool_calls(tool_calls, message_id):
+                        yield sse_data
+
+                # 4. 执行实际的 Agent（在后台执行）
+                result_text = await _execute_agent_sync(agent, user_input)
+
+                # 5. 流式输出最终响应
+                if result_text:
+                    async for sse_data in sse_optimizer.stream_response(result_text, message_id):
+                        yield sse_data
+                else:
+                    # 如果没有结果，发送默认响应
+                    default_response = "抱歉，我暂时无法处理您的请求。请稍后重试或联系管理员。"
+                    async for sse_data in sse_optimizer.stream_response(default_response, message_id):
+                        yield sse_data
+                    yield f"data: {SSEMessage(
+                        type='message_complete',
+                        content=result_text,
+                        thinking_steps=thinking_steps if thinking_steps else None,
+                        tool_calls=tool_calls_list if tool_calls_list else None,
+                        message_id=message_id
+                    ).model_dump_json()}\\n\\n"
+                    
+                    # 保存 AI 响应
+                    assistant_message = {
+                        "id": str(uuid.uuid4()),
+                        "role": "assistant",
+                        "content": result_text,
+                        "timestamp": time.time()
+                    }
+                    await session_manager.add_message(conversation_id, assistant_message)
+                    
+                    logger.info(f"Stream completed for message {message_id}, content length: {len(result_text)}")
+                    
+                    # 不要发送心跳，让流自然结束
+                    # EventSourceResponse 会自动处理流的关闭
+                    
+                except Exception as e:
+                    logger.error(f"Error executing agent: {e}", exc_info=True)
+                    # 提取更详细的错误信息
+                    error_message = str(e)
+                    if "Invalid response from LLM call" in error_message:
+                        error_message = (
+                            "LLM 调用失败：返回了空响应。可能的原因：\n"
+                            "1. API Key 无效或已过期\n"
+                            "2. API 配额已用完或余额不足\n"
+                            "3. 网络连接问题\n"
+                            "4. 模型名称或配置错误\n"
+                            f"原始错误: {error_message}"
+                        )
+                    yield f"data: {SSEMessage(type='error', error=error_message, message_id=message_id).model_dump_json()}\\n\\n"
+                    
+                    # 提取可能存在的工具调用结果
+                    fallback_tool_calls: List[Dict[str, Any]] = []
+                    all_tool_results = getattr(agent, "tools_results", [])
+                    if isinstance(all_tool_results, list):
+                        new_tool_results = all_tool_results[baseline_tool_count:]
+                    else:
+                        new_tool_results = []
+                    
+                    try:
+                        agent.tools_results = []  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+                    
+                    for entry in new_tool_results:
+                        tool_name = entry.get("tool_name", "unknown")
+                        tool_input = sanitize_data_for_json(entry.get("tool_args", {}))
+                        tool_output_value = sanitize_data_for_json(entry.get("result", ""))
+                        
+                        if isinstance(tool_output_value, (dict, list)):
+                            output_preview = json.dumps(tool_output_value, ensure_ascii=False)
+                        else:
+                            output_preview = str(tool_output_value)
+                        if len(output_preview) > 1000:
+                            output_preview = output_preview[:1000] + "... (输出已截断)"
+                        
+                        start_event = SSEMessage(
+                            type='tool_call_start',
+                            tool_name=tool_name,
+                            tool_input=tool_input,
+                            message_id=message_id
+                        )
+                        yield f"data: {start_event.model_dump_json()}\\n\\n"
+                        
+                        result_event = SSEMessage(
+                            type='tool_call_result',
+                            tool_name=tool_name,
+                            tool_input=tool_input,
+                            tool_result={"output": output_preview},
+                            message_id=message_id
+                        )
+                        yield f"data: {result_event.model_dump_json()}\\n\\n"
+                        
+                        fallback_tool_calls.append({
+                            "tool_name": tool_name,
+                            "input": tool_input,
+                            "output": tool_output_value,
+                            "status": "completed",
+                            "timestamp": time.time()
+                        })
+                    
+                    # 结束 agent 工具调用
+                    yield f"data: {SSEMessage(type='tool_call_end', tool_name='agent', message_id=message_id).model_dump_json()}\\n\\n"
+                    
+                    # 构造回退文本，提示用户错误原因
+                    fallback_text = (
+                        "⚠️ 未能从 LLM 获取回答，已终止执行。\n\n"
+                        f"错误详情：{error_message}\\n\\n"
+                        "请检查 LLM API 的配置、可用额度或网络连接后重试。"
+                    )
+                    
+                    yield f"data: {SSEMessage(
+                        type='message_complete',
+                        content=fallback_text,
+                        thinking_steps=None,
+                        tool_calls=fallback_tool_calls if fallback_tool_calls else None,
+                        message_id=message_id
+                    ).model_dump_json()}\\n\\n"
+                    
+                    fallback_message = {
+                        "id": str(uuid.uuid4()),
+                        "role": "assistant",
+                        "content": fallback_text,
+                        "timestamp": time.time()
+                    }
+                    await session_manager.add_message(conversation_id, fallback_message)
+                    
+                    return
+                    
+            except Exception as e:
+                logger.error(f"Error in event generator: {e}", exc_info=True)
+                yield f"data: {SSEMessage(type='error', error=str(e), message_id=message_id).model_dump_json()}\\n\\n"
+            finally:
+                # 清除执行标记
+                executing_tasks.pop(message_id, None)
+        
+        except Exception as e:
+            # 外层异常处理（捕获检查阶段的错误）
+            logger.error(f"Error in outer event generator: {e}", exc_info=True)
+            yield f"data: {SSEMessage(type='error', error=str(e), message_id=message_id).model_dump_json()}\\n\\n"
+            # 确保清除执行标记
+            executing_tasks.pop(message_id, None)
+    
+    return EventSourceResponse(event_generator())
+
+
+@router.get("/debug/discovery")
+async def debug_discovery():
+    """调试端点：检查工具发现状态"""
+    from mcp.discovery import discover_all_tools
+    from config import MCP_SERVICES
+    
+    result = {
+        "mcp_services": {},
+        "discovered_tools": [],
+        "registry_tools": []
+    }
+    
+    # 检查配置的 MCP 服务
+    for name, config in MCP_SERVICES.items():
+        result["mcp_services"][name] = {
+            "url": config["url"],
+            "name": config["name"]
+        }
+    
+    # 尝试发现工具
+    try:
+        discovered = await discover_all_tools()
+        result["discovered_tools"] = [
+            {
+                "name": tool[0].get("name", "unknown"),
+                "service_url": tool[1]
+            }
+            for tool in discovered
+        ]
+    except Exception as e:
+        result["discovery_error"] = str(e)
+    
+    # 检查注册表
+    registry = get_registry()
+    result["registry_tools"] = [
+        {
+            "name": tool.name,
+            "description": tool.description
+        }
+        for tool in registry.get_all_tools()
+    ]
+    
+    return result
+
+
+@router.get("/tools")
+async def list_tools():
+    """
+    列出所有可用工具（用于调试）
+    如果工具还未发现，会先触发 Agent 创建（这会自动发现工具）
+    """
+    try:
+        # 如果 Agent 还未创建，先创建它（这会触发工具发现）
+        from agent import _agent
+        if _agent is None:
+            logger.info("Agent not initialized, creating it to discover tools...")
+            await get_agent()
+            logger.info("Agent created, tools should be discovered now")
+        
+        registry = get_registry()
+        tools = registry.get_all_tools()
+        
+        logger.info(f"Returning {len(tools)} tools from registry")
+        
+        return {
+            "total": len(tools),
+            "tools": [
+                {
+                    "name": tool.name,
+                    "description": tool.description
+                }
+                for tool in tools
+            ]
+        }
+    except Exception as e:
+        logger.error(f"Error listing tools: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/health")
+async def health():
+    """健康检查"""
+    return {
+        "status": "healthy",
+        "service": "contract-agent",
+        "version": "1.0.0"
+    }
+
+
+async def _execute_agent_sync(agent: Agent, user_input: str) -> str:
+    """
+    同步执行 Agent（用于流式输出中的后台执行）
+
+    Args:
+        agent: CrewAI Agent 实例
+        user_input: 用户输入
+
+    Returns:
+        Agent 执行结果
+    """
+    try:
+        # 创建 Task 对象
+        task = Task(
+            description=user_input,
+            expected_output="一个清晰的、有帮助的回答",
+            agent=agent
+        )
+
+        # 创建 Crew 并执行
+        crew = Crew(
+            agents=[agent],
+            tasks=[task],
+            verbose=True
+        )
+
+        # 异步执行 Crew
+        result = await crew.kickoff_async()
+
+        # 提取结果文本
+        result_text = None
+        if hasattr(result, 'raw') and result.raw:
+            result_text = result.raw
+        elif hasattr(result, 'tasks_output') and result.tasks_output:
+            if isinstance(result.tasks_output, list) and len(result.tasks_output) > 0:
+                task_output = result.tasks_output[0]
+                if hasattr(task_output, 'output') and task_output.output:
+                    result_text = task_output.output
+                elif hasattr(task_output, 'raw') and task_output.raw:
+                    result_text = task_output.raw
+                else:
+                    result_text = str(task_output)
+        elif hasattr(result, 'output') and result.output:
+            result_text = result.output
+        else:
+            result_text = str(result)
+
+        # 确保结果不为空
+        if not result_text:
+            result_text = "抱歉，我暂时无法处理您的请求。请稍后重试或联系管理员。"
+
+        logger.info(f"Agent 执行完成，结果长度: {len(result_text)}")
+        return result_text
+
+    except Exception as e:
+        logger.error(f"Agent 执行失败: {e}", exc_info=True)
+        return f"执行过程中出现错误: {str(e)}"
+
+
+def extract_thinking_steps_from_text(text: str) -> List[str]:
+    """
+    从文本中提取思考步骤
+
+    Args:
+        text: 输入文本
+
+    Returns:
+        思考步骤列表
+    """
+    if not text:
+        return []
+
+    thinking_steps = []
+
+    # 查找思考相关的关键词
+    thinking_patterns = [
+        r'思考[：:]\s*(.+?)(?=\n|$)',
+        r'分析[：:]\s*(.+?)(?=\n|$)',
+        r'步骤\s*\d+[：:]\s*(.+?)(?=\n|$)',
+        r'首先[，,]\s*(.+?)(?=[,，\n]|$)',
+        r'然后[，,]\s*(.+?)(?=[,，\n]|$)',
+        r'最后[，,]\s*(.+?)(?=[,，\n]|$)',
+    ]
+
+    for pattern in thinking_patterns:
+        matches = re.findall(pattern, text)
+        for match in matches:
+            step = match.strip()
+            if step and len(step) > 5:  # 过滤太短的步骤
+                thinking_steps.append(step)
+
+    # 如果没有找到明确的步骤，尝试按句子分割
+    if not thinking_steps:
+        sentences = re.split(r'[。！？\n]', text)
+        for sentence in sentences[:3]:  # 只取前3个句子
+            sentence = sentence.strip()
+            if sentence and len(sentence) > 10:
+                thinking_steps.append(sentence)
+
+    return thinking_steps[:5]  # 最多返回5个思考步骤

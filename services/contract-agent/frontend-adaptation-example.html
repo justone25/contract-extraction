@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Contract Agent - 实时流式界面</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .header {
+            text-align: center;
+            color: white;
+            margin-bottom: 30px;
+        }
+
+        .header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 10px;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+
+        .header p {
+            font-size: 1.1rem;
+            opacity: 0.9;
+        }
+
+        .main-content {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+
+        @media (max-width: 768px) {
+            .main-content {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .panel {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+        }
+
+        .panel h2 {
+            color: #333;
+            margin-bottom: 15px;
+            font-size: 1.3rem;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .input-section {
+            margin-bottom: 20px;
+        }
+
+        .input-group {
+            margin-bottom: 15px;
+        }
+
+        .input-group label {
+            display: block;
+            margin-bottom: 5px;
+            color: #555;
+            font-weight: 500;
+        }
+
+        .input-group input,
+        .input-group textarea {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e1e5e9;
+            border-radius: 8px;
+            font-size: 1rem;
+            transition: border-color 0.3s;
+        }
+
+        .input-group input:focus,
+        .input-group textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .input-group textarea {
+            min-height: 100px;
+            resize: vertical;
+        }
+
+        .btn {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 1rem;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            width: 100%;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        /* 思考过程样式 */
+        .thinking-container {
+            margin-bottom: 20px;
+        }
+
+        .thinking-step {
+            background: #f8f9ff;
+            border-left: 4px solid #667eea;
+            padding: 12px;
+            margin-bottom: 8px;
+            border-radius: 0 8px 8px 0;
+            opacity: 0;
+            animation: fadeIn 0.5s forwards;
+        }
+
+        @keyframes fadeIn {
+            to {
+                opacity: 1;
+            }
+        }
+
+        .step-indicator {
+            font-size: 0.9rem;
+            color: #667eea;
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+
+        .step-content {
+            color: #333;
+        }
+
+        /* 工具调用样式 */
+        .tools-container {
+            margin-bottom: 20px;
+        }
+
+        .tool-call {
+            background: #f0f8ff;
+            border: 2px solid #e1f5fe;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            transition: all 0.3s;
+        }
+
+        .tool-call.processing {
+            border-color: #ffc107;
+            background: #fffbf0;
+        }
+
+        .tool-call.completed {
+            border-color: #28a745;
+            background: #f8fff8;
+        }
+
+        .tool-icon {
+            font-size: 1.5rem;
+            min-width: 30px;
+        }
+
+        .tool-info {
+            flex: 1;
+        }
+
+        .tool-name {
+            font-weight: 600;
+            color: #333;
+            margin-bottom: 4px;
+        }
+
+        .tool-status {
+            font-size: 0.9rem;
+            color: #666;
+        }
+
+        .tool-result {
+            margin-top: 8px;
+            padding: 8px;
+            background: rgba(255,255,255,0.8);
+            border-radius: 4px;
+            font-size: 0.9rem;
+            color: #555;
+        }
+
+        /* 进度条样式 */
+        .progress-container {
+            margin-bottom: 20px;
+        }
+
+        .progress-bar-bg {
+            background: #e9ecef;
+            border-radius: 10px;
+            height: 8px;
+            overflow: hidden;
+        }
+
+        .progress-bar {
+            background: linear-gradient(90deg, #667eea, #764ba2);
+            height: 100%;
+            width: 0%;
+            transition: width 0.5s ease;
+        }
+
+        .progress-text {
+            text-align: center;
+            margin-top: 8px;
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        /* 响应结果样式 */
+        .response-container {
+            background: #fafafa;
+            border-radius: 8px;
+            padding: 20px;
+            min-height: 200px;
+        }
+
+        .response-content {
+            line-height: 1.6;
+            color: #333;
+        }
+
+        .response-content h1,
+        .response-content h2,
+        .response-content h3 {
+            margin: 15px 0 10px 0;
+            color: #2c3e50;
+        }
+
+        .response-content ul,
+        .response-content ol {
+            margin: 10px 0 10px 20px;
+        }
+
+        .response-content li {
+            margin: 5px 0;
+        }
+
+        .typing-indicator {
+            display: inline-block;
+        }
+
+        .typing-indicator::after {
+            content: '...';
+            animation: typing 1.5s infinite;
+        }
+
+        @keyframes typing {
+            0%, 60%, 100% { opacity: 0.3; }
+            30% { opacity: 1; }
+        }
+
+        /* 状态指示器 */
+        .status-indicator {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.9rem;
+            margin-bottom: 15px;
+        }
+
+        .status-indicator.idle {
+            background: #e9ecef;
+            color: #666;
+        }
+
+        .status-indicator.processing {
+            background: #fff3cd;
+            color: #856404;
+        }
+
+        .status-indicator.completed {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .status-indicator.error {
+            background: #f8d7da;
+            color: #721c24;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        /* 日志面板 */
+        .log-panel {
+            background: #1e1e1e;
+            color: #f0f0f0;
+            border-radius: 8px;
+            padding: 15px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.85rem;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+
+        .log-entry {
+            margin-bottom: 4px;
+            opacity: 0;
+            animation: fadeInLog 0.3s forwards;
+        }
+
+        @keyframes fadeInLog {
+            to { opacity: 1; }
+        }
+
+        .log-timestamp {
+            color: #888;
+            margin-right: 8px;
+        }
+
+        .log-type {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 0.8rem;
+            margin-right: 8px;
+            font-weight: 600;
+        }
+
+        .log-type.thinking { background: #4a90e2; }
+        .log-type.tool { background: #f5a623; }
+        .log-type.response { background: #7ed321; }
+        .log-type.complete { background: #50e3c2; }
+        .log-type.error { background: #d0021b; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <h1>🤖 Contract Agent</h1>
+            <p>实时智能合同分析系统 - 第二阶段修复版本</p>
+        </header>
+
+        <div class="main-content">
+            <!-- 左侧：输入和控制面板 -->
+            <div class="left-panel">
+                <div class="panel">
+                    <h2>📝 合同分析请求</h2>
+
+                    <div class="status-indicator idle" id="statusIndicator">
+                        <span class="status-dot"></span>
+                        <span id="statusText">准备就绪</span>
+                    </div>
+
+                    <div class="input-section">
+                        <div class="input-group">
+                            <label for="businessId">业务编号 (可选)</label>
+                            <input type="text" id="businessId" placeholder="例如: BIZ2024001" value="TEST_DOC_001">
+                        </div>
+
+                        <div class="input-group">
+                            <label for="message">分析需求</label>
+                            <textarea id="message" placeholder="请描述您需要分析的合同内容或要求...">请帮我分析这个借款合同，提取关键字段，进行规则校验，并评估相关风险。</textarea>
+                        </div>
+
+                        <button class="btn" id="submitBtn" onclick="startAnalysis()">
+                            🚀 开始分析
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 思考过程面板 -->
+                <div class="panel">
+                    <h2>🧠 AI 思考过程</h2>
+                    <div class="thinking-container" id="thinkingContainer">
+                        <p style="color: #999; text-align: center;">等待开始分析...</p>
+                    </div>
+                </div>
+
+                <!-- 工具调用面板 -->
+                <div class="panel">
+                    <h2>🛠️ 工具调用追踪</h2>
+                    <div class="tools-container" id="toolsContainer">
+                        <p style="color: #999; text-align: center;">等待工具调用...</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右侧：结果展示面板 -->
+            <div class="right-panel">
+                <div class="panel">
+                    <h2>📊 分析进度</h2>
+
+                    <div class="progress-container">
+                        <div class="progress-bar-bg">
+                            <div class="progress-bar" id="progressBar"></div>
+                        </div>
+                        <div class="progress-text" id="progressText">0%</div>
+                    </div>
+
+                    <h2>📋 分析结果</h2>
+                    <div class="response-container">
+                        <div class="response-content" id="responseContent">
+                            <p style="color: #999; text-align: center;">分析结果将在这里实时显示...</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 日志面板 -->
+                <div class="panel">
+                    <h2>📜 事件日志</h2>
+                    <div class="log-panel" id="logPanel">
+                        <div class="log-entry">
+                            <span class="log-timestamp">[00:00:00]</span>
+                            <span class="log-type">INFO</span>
+                            系统已就绪，等待分析请求...
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 全局变量
+        let eventSource = null;
+        let currentMessageId = null;
+        let currentConversationId = null;
+        let totalSteps = 5; // 思考步骤总数
+        let completedSteps = 0;
+        let activeTools = new Set();
+
+        // 状态管理
+        function updateStatus(status, text) {
+            const indicator = document.getElementById('statusIndicator');
+            const statusText = document.getElementById('statusText');
+
+            indicator.className = `status-indicator ${status}`;
+            statusText.textContent = text;
+        }
+
+        // 进度更新
+        function updateProgress() {
+            const progress = Math.min((completedSteps / totalSteps) * 100, 100);
+            document.getElementById('progressBar').style.width = `${progress}%`;
+            document.getElementById('progressText').textContent = `${Math.round(progress)}%`;
+        }
+
+        // 日志记录
+        function addLog(type, message) {
+            const logPanel = document.getElementById('logPanel');
+            const timestamp = new Date().toLocaleTimeString();
+
+            const logEntry = document.createElement('div');
+            logEntry.className = 'log-entry';
+            logEntry.innerHTML = `
+                <span class="log-timestamp">[${timestamp}]</span>
+                <span class="log-type ${type}">${type.toUpperCase()}</span>
+                ${message}
+            `;
+
+            logPanel.appendChild(logEntry);
+            logPanel.scrollTop = logPanel.scrollHeight;
+        }
+
+        // 思考步骤展示
+        function showThinkingStep(content, stepNumber) {
+            const container = document.getElementById('thinkingContainer');
+
+            // 清除初始提示
+            if (container.querySelector('p[style*="color: #999"]')) {
+                container.innerHTML = '';
+            }
+
+            const stepElement = document.createElement('div');
+            stepElement.className = 'thinking-step';
+            stepElement.innerHTML = `
+                <div class="step-indicator">步骤 ${stepNumber}/${totalSteps}</div>
+                <div class="step-content">${content}</div>
+            `;
+
+            container.appendChild(stepElement);
+            stepElement.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+            addLog('thinking', `思考步骤 ${stepNumber}: ${content}`);
+            completedSteps = stepNumber;
+            updateProgress();
+        }
+
+        // 工具调用开始
+        function showToolStart(toolName) {
+            const container = document.getElementById('toolsContainer');
+
+            // 清除初始提示
+            if (container.querySelector('p[style*="color: #999"]')) {
+                container.innerHTML = '';
+            }
+
+            const toolElement = document.createElement('div');
+            toolElement.className = 'tool-call processing';
+            toolElement.id = `tool-${toolName}`;
+            toolElement.innerHTML = `
+                <div class="tool-icon">⚙️</div>
+                <div class="tool-info">
+                    <div class="tool-name">${toolName}</div>
+                    <div class="tool-status">执行中<span class="typing-indicator"></span></div>
+                </div>
+            `;
+
+            container.appendChild(toolElement);
+            activeTools.add(toolName);
+
+            addLog('tool', `开始调用工具: ${toolName}`);
+        }
+
+        // 工具调用完成
+        function showToolResult(toolName, result) {
+            const toolElement = document.getElementById(`tool-${toolName}`);
+            if (toolElement) {
+                toolElement.className = 'tool-call completed';
+                toolElement.querySelector('.tool-icon').textContent = '✅';
+                toolElement.querySelector('.tool-status').textContent = '执行完成';
+
+                // 添加结果展示
+                const resultElement = document.createElement('div');
+                resultElement.className = 'tool-result';
+                resultElement.textContent = result;
+                toolElement.querySelector('.tool-info').appendChild(resultElement);
+
+                activeTools.delete(toolName);
+
+                addLog('tool', `工具完成: ${toolName} - ${result.substring(0, 50)}...`);
+            }
+        }
+
+        // 响应内容追加
+        function appendResponse(content) {
+            const responseContent = document.getElementById('responseContent');
+
+            // 清除初始提示
+            if (responseContent.querySelector('p[style*="color: #999"]')) {
+                responseContent.innerHTML = '';
+            }
+
+            // 简单的Markdown处理
+            const processedContent = content
+                .replace(/^# (.*$)/gim, '<h1>$1</h1>')
+                .replace(/^## (.*$)/gim, '<h2>$1</h2>')
+                .replace(/^### (.*$)/gim, '<h3>$1</h3>')
+                .replace(/^\* (.*$)/gim, '<li>$1</li>')
+                .replace(/^- (.*$)/gim, '<li>$1</li>')
+                .replace(/(<li>.*<\/li>)/gs, '<ul>$1</ul>')
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*(.*?)\*/g, '<em>$1</em>')
+                .replace(/`(.*?)`/g, '<code>$1</code>');
+
+            responseContent.innerHTML += processedContent;
+            responseContent.scrollTop = responseContent.scrollHeight;
+
+            addLog('response', `收到响应片段: ${content.substring(0, 30)}...`);
+        }
+
+        // 分析完成
+        function showComplete() {
+            updateStatus('completed', '分析完成');
+            completedSteps = totalSteps;
+            updateProgress();
+
+            document.getElementById('submitBtn').disabled = false;
+            document.getElementById('submitBtn').textContent = '🚀 开始分析';
+
+            addLog('complete', '分析流程完成');
+        }
+
+        // 错误处理
+        function showError(error) {
+            updateStatus('error', '分析出错');
+
+            const responseContent = document.getElementById('responseContent');
+            responseContent.innerHTML = `
+                <div style="color: #d32f2f; text-align: center; padding: 20px;">
+                    <h3>❌ 分析过程中出现错误</h3>
+                    <p>${error}</p>
+                </div>
+            `;
+
+            document.getElementById('submitBtn').disabled = false;
+            document.getElementById('submitBtn').textContent = '🚀 开始分析';
+
+            addLog('error', `错误: ${error}`);
+        }
+
+        // 开始分析
+        async function startAnalysis() {
+            const message = document.getElementById('message').value.trim();
+            const businessId = document.getElementById('businessId').value.trim();
+
+            if (!message) {
+                alert('请输入分析需求');
+                return;
+            }
+
+            // 重置状态
+            resetInterface();
+
+            // 更新UI状态
+            updateStatus('processing', '正在分析...');
+            document.getElementById('submitBtn').disabled = true;
+            document.getElementById('submitBtn').textContent = '⏳ 分析中...';
+
+            try {
+                addLog('INFO', '发送分析请求...');
+
+                // 发送聊天请求
+                const response = await fetch('http://localhost:8006/chat', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        message: message,
+                        business_id: businessId || undefined
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+
+                const data = await response.json();
+                currentConversationId = data.conversation_id;
+                currentMessageId = data.message_id;
+
+                addLog('INFO', `获得消息ID: ${currentMessageId}`);
+
+                // 建立SSE连接
+                connectSSE(data.sse_url);
+
+            } catch (error) {
+                console.error('请求失败:', error);
+                showError(`请求失败: ${error.message}`);
+            }
+        }
+
+        // 建立SSE连接
+        function connectSSE(sseUrl) {
+            if (eventSource) {
+                eventSource.close();
+            }
+
+            addLog('INFO', '建立SSE连接...');
+
+            eventSource = new EventSource(`http://localhost:8006${sseUrl}`);
+
+            eventSource.onmessage = function(event) {
+                try {
+                    const data = JSON.parse(event.data);
+
+                    switch(data.type) {
+                        case 'thinking':
+                            showThinkingStep(data.content, data.step_number);
+                            break;
+
+                        case 'tool_call_start':
+                            showToolStart(data.tool_name);
+                            totalSteps += 1; // 动态增加进度条总数
+                            break;
+
+                        case 'tool_call_end':
+                            showToolResult(data.tool_name, data.result);
+                            completedSteps += 1;
+                            updateProgress();
+                            break;
+
+                        case 'response':
+                            appendResponse(data.content);
+                            break;
+
+                        case 'complete':
+                            showComplete();
+                            break;
+
+                        case 'error':
+                            showError(data.error || data.content);
+                            break;
+
+                        default:
+                            addLog('INFO', `未知事件类型: ${data.type}`);
+                    }
+                } catch (error) {
+                    console.error('解析SSE数据失败:', error);
+                    addLog('error', `数据解析错误: ${error.message}`);
+                }
+            };
+
+            eventSource.onerror = function(error) {
+                console.error('SSE连接错误:', error);
+                addLog('error', 'SSE连接出错');
+
+                if (eventSource.readyState === EventSource.CLOSED) {
+                    showError('连接已断开，请重试');
+                }
+            };
+
+            eventSource.onopen = function() {
+                addLog('INFO', 'SSE连接已建立');
+            };
+        }
+
+        // 重置界面
+        function resetInterface() {
+            // 重置变量
+            completedSteps = 0;
+            totalSteps = 5;
+            activeTools.clear();
+
+            // 重置UI
+            document.getElementById('thinkingContainer').innerHTML = '<p style="color: #999; text-align: center;">等待开始分析...</p>';
+            document.getElementById('toolsContainer').innerHTML = '<p style="color: #999; text-align: center;">等待工具调用...</p>';
+            document.getElementById('responseContent').innerHTML = '<p style="color: #999; text-align: center;">分析结果将在这里实时显示...</p>';
+            document.getElementById('progressBar').style.width = '0%';
+            document.getElementById('progressText').textContent = '0%';
+
+            // 关闭之前的连接
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+            }
+        }
+
+        // 页面加载完成后的初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            addLog('INFO', '页面加载完成，系统就绪');
+
+            // 添加快捷键支持
+            document.addEventListener('keydown', function(e) {
+                if (e.ctrlKey && e.key === 'Enter') {
+                    startAnalysis();
+                }
+            });
+        });
+    </script>
+</body>
+</html>

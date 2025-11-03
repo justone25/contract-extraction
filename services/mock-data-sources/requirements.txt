@@ -1,0 +1,15 @@
+# Mock Data Sources Service Dependencies
+
+# 核心依赖
+pydantic==2.5.0
+
+# HTTP API
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+orjson==3.9.10
+
+# 数据库（可选，用于持久化）
+sqlalchemy==2.0.23
+
+# 日期处理
+python-dateutil==2.8.2
